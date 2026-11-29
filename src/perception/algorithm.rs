@@ -27,7 +27,7 @@ impl Perception {
                 queue.push_back((col as i64, row as i64, 0));
             }
         }
-        self.propagate(queue, 2);
+        self.propagate(queue, 0);
         Some(&self.map)
     }
 

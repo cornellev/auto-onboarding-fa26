@@ -16,6 +16,10 @@ pub fn local_directional_cost(current: (usize, usize), neighbor: (usize, usize))
     10
 }
 
+/*for distance to the goal, the path cost is calculated as the cheapest obstacle-ignorant path, meaning the path
+that travels from the current cell to the goal cell using only allowed moves(diagonal or straight) not worrying about obstacles. For example, the exact diagonal from 0,0 to 2,5 
+would not be allowed, it would be two diagonals and then the three remaining moves are straights, so take min of dx and dy and that is #diagonals, and
+then take the max of dx dy and subtract #diagonals to get straights and multipy each by their costs*/
 fn get_h(goal: (usize, usize), cell: (usize, usize)) -> usize {
     let dx = (goal.0 as isize - cell.0 as isize).abs();
     let dy = (goal.1 as isize - cell.1 as isize).abs();
@@ -26,7 +30,7 @@ fn get_h(goal: (usize, usize), cell: (usize, usize)) -> usize {
 
 /*returns the neighbors of a given cell in a grid as a vector of cells,
 but also checks if the cell is valid and not obstructed*/
-fn get_neighbors(cell: (i64, i64), map: &Grid, clearance: f64) -> Vec<(usize, usize)> {
+fn get_neighbors(cell: (i64, i64), from: Point2, map: &Grid, clearance: f64) -> Vec<(usize, usize)> {
     let mut neighbors: Vec<(usize, usize)> = Vec::new();
     let candidates = [
         (cell.0 + 1, cell.1),
@@ -39,20 +43,15 @@ fn get_neighbors(cell: (i64, i64), map: &Grid, clearance: f64) -> Vec<(usize, us
         (cell.0 - 1, cell.1 + 1),
     ];
 
-    let Some(current) = map.center(cell.0 as usize, cell.1 as usize) else {
-        return Vec::new();
-    };
-
     for &(col, row) in &candidates {
         //leave threshold as None for now to get default 128, later add as parameter
-        //think this has potential to be wrong, not sure if point w/ actual global coords cell/grid coords is supposed to be used
         if row < 0 || col < 0 {
             continue;
         }
         let Some(point) = map.center(col as usize, row as usize) else {
             continue;
         };
-        if map.clear(point, clearance) && map.segment_clear(current, point, clearance) {
+        if map.clear(point, clearance) && map.segment_clear(from, point, clearance) {
             neighbors.push((col as usize, row as usize));
         }
     }
@@ -69,16 +68,6 @@ struct Node {
     g: usize,
 }
 
-//TODO!!! fix git history --- branches currently overlap, also look into .expect() for option stuff --- uv.lock in home directory?
-//returns nothing for the ones where there is possible paths -- also ? is not the desired shortcut, only use for result, not option bc can return none randomly
-/*Planning's `run`, in `src/planning/node.rs`, is the empty one.
-Subscribe to `map`, keep one `Planner` alive across messages, call `planned_update`, and publish on `path`.
-Publish something for every map, including a map that isn't ready and a planner that returned `None`.
-Otherwise the car keeps the previous path. `Context` has the Zenoh session, `transport.key(...)`, the goal, and the vehicle.
-The message types live in `shared::protocol::pb`, and `prost::Message` turns them into bytes and back.
-`Context::poll` is how the loop hears that it should quit. `Context::status` is how we can tell a wiring problem from an algorithm problem. */
-//do this if want to see how it is right now
-
 #[derive(Default)]
 pub struct Planner {}
 
@@ -90,6 +79,9 @@ impl Planner {
     /// `Grid::segment_clear` at that same radius. `blocked` is only the cell cutoff.
     /// `validate_path` returns an error, not "no path", when clearance fails.
     /// This starter always returns `None`. See Planning in `docs/project.md`.
+    pub fn new() -> Self {
+        Self{}
+    }
     pub fn plan(
         &mut self,
         map: &Grid,
@@ -121,8 +113,6 @@ impl Planner {
         cheapest_found.insert(start_cell, 0);
 
         while !opened.is_empty() {
-            //push the neighbors in the grid, but in every direction, so should be like 8 neighs for each, and then check if valid
-            //need to somehow add space to hold the running cost for g at each cell, would get from one of the lookup maps, maybe the cheapest_found
             let current = opened.pop()?;
             if closed.contains(&current.0.cell) {
                 continue;
@@ -141,13 +131,19 @@ impl Planner {
                     path_current = *came_from.get(&path_current)?
                 }
                 //add the starting cell after the loop
-                path.push(map.center(start_cell.0, start_cell.1)?);
+                path.push(state.pose.position);  
                 path.reverse();
                 return Some(path);
             }
             closed.insert(current.0.cell);
-            let neighbors: Vec<(usize, usize)> = get_neighbors(
+            let from = if current.0.cell == start_cell {
+                state.pose.position
+            } else {
+                map.center(current.0.cell.0, current.0.cell.1)?
+            };
+            let neighbors = get_neighbors(
                 (current.0.cell.0 as i64, current.0.cell.1 as i64),
+                from,
                 map,
                 clearance_m,
             );

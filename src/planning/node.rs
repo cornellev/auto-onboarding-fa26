@@ -1,9 +1,14 @@
 //! Subscribe to maps and publish paths. `run` is yours. `planned_update` is already written.
 use crate::runtime::node::Context;
 use crate::{
+    planning::Planner,
     shared::protocol::{self, pb},
+    shared::transport,
     Result,
 };
+use zenoh::{handlers::RingChannel, Wait};
+use std::time::{Duration, Instant};
+use prost::Message;
 
 /// Still waiting for the map subscription and the path publisher.
 /// Copy the shape of `perception::node::run`.
@@ -11,9 +16,49 @@ pub fn run(mut ctx: Context) -> Result<()> {
     // Edit me...
     // Read MapUpdate, call planned_update, publish on "path".
     // Copy the map's source time onto the path. Don't stamp it with "now".
-    ctx.wait_for_wiring(
-        "planning still needs its Zenoh subscriber and publisher; see docs/project.md, Connecting the pieces",
-    )
+
+    let maps = ctx
+        .transport
+        .session
+        .declare_subscriber(ctx.transport.key("map"))
+        .with(RingChannel::new(8))
+        .wait()?;
+
+    let paths = ctx
+        .transport
+        .session
+        .declare_publisher(ctx.transport.key("path"))
+        .encoding(zenoh::bytes::Encoding::APPLICATION_PROTOBUF)
+        .congestion_control(zenoh::qos::CongestionControl::Drop)
+        .wait()?;
+
+    ctx.status(
+        true,
+        "subscribed; waiting for map updates",
+        0,
+    )?;
+
+    let mut planner = Planner::new();
+    while ctx.poll()? {
+        while let Some(update) = transport::receive::<pb::MapUpdate>(&maps, Duration::ZERO)? {
+            let pu = planned_update(&ctx, &update, &mut planner)?;
+            paths.put(pu.encode_to_vec()).wait()?;
+            let ready = pu.availability == pb::Availability::Ready as i32;
+            if let Some(header) = &pu.source{
+                ctx.status(
+                    ready,
+                    if ready {
+                        "path ready"
+                    } else {
+                        "path unavailable"
+                    },
+                    header.time_ns,
+                )?;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
     // ...till here.
 }
 
